@@ -1,0 +1,23 @@
+# 环境变量与密钥（极其重要）
+.env
+.env.*
+*.pem
+*.key
+
+# Python 常见目录
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Node / 前端常见目录
+node_modules/
+dist/
+.next/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

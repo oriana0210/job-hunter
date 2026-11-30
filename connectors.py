@@ -1,0 +1,50 @@
+import re
+import requests
+from bs4 import BeautifulSoup
+
+UA={'User-Agent':'Mozilla/5.0 AIJobHunter/2.0 personal-use'}
+
+
+def clean_html(x):
+    return BeautifulSoup(x or '','html.parser').get_text(' ',strip=True)
+
+
+def fetch_greenhouse(token):
+    r=requests.get(f'https://boards-api.greenhouse.io/v1/boards/{token}/jobs',params={'content':'true'},headers=UA,timeout=20); r.raise_for_status()
+    out=[]
+    for j in r.json().get('jobs',[]):
+        out.append({'title':j.get('title',''),'city':(j.get('location') or {}).get('name',''),'url':j.get('absolute_url',''),'jd':clean_html(j.get('content','')),'source':'Greenhouse'})
+    return out
+
+
+def fetch_lever(token):
+    r=requests.get(f'https://api.lever.co/v0/postings/{token}',params={'mode':'json'},headers=UA,timeout=20); r.raise_for_status()
+    out=[]
+    for j in r.json():
+        detail=(j.get('descriptionPlain') or '')+' '+ ' '.join(clean_html(i.get('content','')) for i in j.get('lists',[]))
+        out.append({'title':j.get('text',''),'city':(j.get('categories') or {}).get('location',''),'url':j.get('hostedUrl',''),'jd':clean_html(detail),'source':'Lever'})
+    return out
+
+
+def fetch_ashby(token):
+    r=requests.get(f'https://api.ashbyhq.com/posting-api/job-board/{token}',params={'includeCompensation':'true'},headers=UA,timeout=20); r.raise_for_status()
+    out=[]
+    for j in r.json().get('jobs',[]):
+        desc=clean_html(j.get('descriptionHtml') or j.get('descriptionPlain') or '')
+        comp=j.get('compensation') or {}
+        comp_text=comp.get('scrapeableCompensationSalarySummary','') if isinstance(comp,dict) else ''
+        out.append({'title':j.get('title',''),'city':j.get('location',''),'url':j.get('jobUrl') or j.get('applyUrl') or '', 'jd':desc,'source':'Ashby','salary_text':comp_text})
+    return out
+
+
+def fetch_jobs(source, token):
+    if source=='Greenhouse': return fetch_greenhouse(token)
+    if source=='Lever': return fetch_lever(token)
+    if source=='Ashby': return fetch_ashby(token)
+    return []
+
+
+def location_relevant(text, target='Tokyo'):
+    t=(text or '').lower(); target=(target or '').lower()
+    keys=[target,'tokyo','japan','日本','東京','remote','リモート','在宅','apac','asia pacific','hybrid','ハイブリッド']
+    return any(k and k in t for k in keys)

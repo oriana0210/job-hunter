@@ -1,0 +1,238 @@
+import json
+import sqlite3
+from pathlib import Path
+from datetime import datetime
+
+DB_PATH = Path(__file__).with_name('jobhunter.db')
+
+
+def connect():
+    c = sqlite3.connect(DB_PATH)
+    c.row_factory = sqlite3.Row
+    c.execute('PRAGMA foreign_keys = ON')
+    return c
+
+
+def _table_exists(c, name):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _columns(c, name):
+    if not _table_exists(c, name): return set()
+    return {r[1] for r in c.execute(f'PRAGMA table_info("{name}")').fetchall()}
+
+
+def _rename_legacy_if_needed(c, name, required_column):
+    if not _table_exists(c, name) or required_column in _columns(c, name):
+        return None
+    base=f'{name}_v1'
+    backup=base
+    i=2
+    while _table_exists(c, backup):
+        backup=f'{base}_{i}'; i+=1
+    c.execute(f'ALTER TABLE "{name}" RENAME TO "{backup}"')
+    return backup
+
+
+def init_db():
+    c = connect()
+    # V1 used the same table names for companies/jobs with fewer columns. Rename first,
+    # then create the V2 schema and import the old rows.
+    _rename_legacy_if_needed(c, 'companies', 'source_type')
+    _rename_legacy_if_needed(c, 'jobs', 'company_id')
+
+    c.executescript('''
+    CREATE TABLE IF NOT EXISTS meta(
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+    CREATE TABLE IF NOT EXISTS profile(
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      display_name TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      target_city TEXT DEFAULT 'Tokyo',
+      relevant_years REAL DEFAULT 0.5,
+      preferred_language TEXT DEFAULT 'English',
+      target_roles TEXT DEFAULT '',
+      updated_at TEXT
+    );
+    INSERT OR IGNORE INTO profile(id,updated_at) VALUES(1, datetime('now'));
+
+    CREATE TABLE IF NOT EXISTS experiences(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      org TEXT DEFAULT '',
+      start TEXT DEFAULT '',
+      end TEXT DEFAULT '',
+      details TEXT NOT NULL,
+      tags TEXT DEFAULT '',
+      lang TEXT DEFAULT '中文',
+      source TEXT DEFAULT 'manual',
+      fact_locked INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS companies(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      source_type TEXT DEFAULT '',
+      board_token TEXT DEFAULT '',
+      city TEXT DEFAULT 'Tokyo',
+      career_url TEXT DEFAULT '',
+      ranking_source TEXT DEFAULT '',
+      ranking_note TEXT DEFAULT '',
+      quality_score REAL DEFAULT 50,
+      growth_score REAL DEFAULT 50,
+      salary_score REAL DEFAULT 50,
+      location_score REAL DEFAULT 50,
+      ai_score REAL DEFAULT 50,
+      tokyo_presence INTEGER DEFAULT 0,
+      remote_japan INTEGER DEFAULT 0,
+      notes TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS jobs(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER,
+      company TEXT NOT NULL,
+      title TEXT NOT NULL,
+      city TEXT DEFAULT '',
+      url TEXT DEFAULT '',
+      jd TEXT NOT NULL,
+      source TEXT DEFAULT '',
+      created TEXT DEFAULT '',
+      salary_text TEXT DEFAULT '',
+      work_language TEXT DEFAULT '',
+      status TEXT DEFAULT '发现',
+      fetched_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(company,title,url),
+      FOREIGN KEY(company_id) REFERENCES companies(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS job_matches(
+      job_id INTEGER PRIMARY KEY,
+      grade TEXT,
+      match_score REAL,
+      company_score REAL,
+      matched_json TEXT,
+      missing_json TEXT,
+      reasons_json TEXT,
+      career_value_json TEXT,
+      analyzed_at TEXT,
+      FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS resume_versions(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER,
+      language TEXT,
+      filename_docx TEXT,
+      filename_pdf TEXT,
+      selected_experience_ids TEXT,
+      summary TEXT,
+      body_json TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS applications(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER UNIQUE,
+      status TEXT DEFAULT '待判断',
+      platform TEXT DEFAULT '',
+      greeting TEXT DEFAULT '',
+      email_subject TEXT DEFAULT '',
+      email_body TEXT DEFAULT '',
+      resume_version_id INTEGER,
+      applied_at TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE,
+      FOREIGN KEY(resume_version_id) REFERENCES resume_versions(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ranking_sources(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      query TEXT NOT NULL,
+      enabled INTEGER DEFAULT 1,
+      last_run TEXT DEFAULT ''
+    );
+    ''')
+
+    defaults = [
+        ('Global Unicorn / 高成长科技', '独角兽', '2026 global unicorn companies technology AI'),
+        ('AI Companies', 'AI公司榜', '2026 leading AI companies global ranking'),
+        ('YC Companies', 'YC', 'Y Combinator AI data developer tools companies Japan Tokyo'),
+        ('Forbes Best Employers', '最佳雇主', 'Forbes best employers technology Japan Tokyo 2026'),
+        ('LinkedIn Top Companies', '最佳雇主', 'LinkedIn Top Companies Japan 2026 technology'),
+        ('Glassdoor Best Places to Work', '最佳雇主', 'Glassdoor best places to work technology Japan Tokyo 2026'),
+        ('Most Innovative Companies', '创新公司', 'most innovative companies 2026 AI technology Japan Tokyo'),
+    ]
+    for row in defaults:
+        c.execute('INSERT OR IGNORE INTO ranking_sources(name,category,query) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM ranking_sources WHERE name=?)', (*row, row[0]))
+
+    # Import old V1 experience table (different name, so it can coexist).
+    migrated = c.execute("SELECT value FROM meta WHERE key='v1_migrated'").fetchone()
+    if not migrated:
+        if _table_exists(c, 'experience'):
+            for r in c.execute('SELECT kind,title,org,start,end,details,tags,lang FROM experience').fetchall():
+                c.execute('INSERT INTO experiences(kind,title,org,start,end,details,tags,lang,source) VALUES(?,?,?,?,?,?,?,?,?)', (*tuple(r), 'v1'))
+
+        legacy_companies={}
+        legacy_company_tables=[r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'companies_v1%'").fetchall()]
+        for t in legacy_company_tables:
+            cols=_columns(c,t)
+            if {'name','source','token','city'}.issubset(cols):
+                for r in c.execute(f'SELECT name,source,token,city FROM "{t}"').fetchall():
+                    c.execute('INSERT OR IGNORE INTO companies(name,source_type,board_token,city) VALUES(?,?,?,?)', tuple(r))
+        for r in c.execute('SELECT id,name FROM companies').fetchall(): legacy_companies[r['name']]=r['id']
+
+        legacy_job_tables=[r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'jobs_v1%'").fetchall()]
+        for t in legacy_job_tables:
+            cols=_columns(c,t)
+            if {'company','title','city','url','jd','source','created'}.issubset(cols):
+                for r in c.execute(f'SELECT company,title,city,url,jd,source,created FROM "{t}"').fetchall():
+                    vals=tuple(r)
+                    c.execute('INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created) VALUES(?,?,?,?,?,?,?,?)', (legacy_companies.get(vals[0]),)+vals)
+        c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('v1_migrated',?)", (datetime.now().isoformat(timespec='seconds'),))
+    c.commit(); c.close()
+
+
+def rows(sql, params=()):
+    c = connect(); out = c.execute(sql, params).fetchall(); c.close(); return out
+
+
+def execute(sql, params=()):
+    c = connect(); cur = c.execute(sql, params); c.commit(); last = cur.lastrowid; c.close(); return last
+
+
+def executemany(sql, seq):
+    c = connect(); c.executemany(sql, seq); c.commit(); c.close()
+
+
+def get_profile():
+    r = rows('SELECT * FROM profile WHERE id=1')
+    return dict(r[0]) if r else {}
+
+
+def save_profile(data):
+    execute('''UPDATE profile SET display_name=?,email=?,phone=?,target_city=?,relevant_years=?,preferred_language=?,target_roles=?,updated_at=datetime('now') WHERE id=1''',
+            (data.get('display_name',''), data.get('email',''), data.get('phone',''), data.get('target_city','Tokyo'), float(data.get('relevant_years',0.5)), data.get('preferred_language','English'), data.get('target_roles','')))
+
+
+def upsert_match(job_id, result):
+    execute('''INSERT INTO job_matches(job_id,grade,match_score,company_score,matched_json,missing_json,reasons_json,career_value_json,analyzed_at)
+               VALUES(?,?,?,?,?,?,?,?,datetime('now'))
+               ON CONFLICT(job_id) DO UPDATE SET grade=excluded.grade,match_score=excluded.match_score,company_score=excluded.company_score,matched_json=excluded.matched_json,missing_json=excluded.missing_json,reasons_json=excluded.reasons_json,career_value_json=excluded.career_value_json,analyzed_at=excluded.analyzed_at''',
+            (job_id, result['grade'], result['match_score'], result['company_score'], json.dumps(result['matched'], ensure_ascii=False), json.dumps(result['missing'], ensure_ascii=False), json.dumps(result['reasons'], ensure_ascii=False), json.dumps(result['career_value'], ensure_ascii=False)))
+
+
+def add_or_get_application(job_id, platform=''):
+    execute('INSERT OR IGNORE INTO applications(job_id,platform) VALUES(?,?)', (job_id, platform))
+    r = rows('SELECT * FROM applications WHERE job_id=?', (job_id,))
+    return dict(r[0]) if r else {}

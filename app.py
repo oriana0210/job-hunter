@@ -11,7 +11,7 @@ from resume_tools import parse_uploaded_file, safe_filename, resume_docx_bytes, 
 from ai_service import extract_resume_facts, tailor_resume, application_copy, discover_companies_web
 from connectors import fetch_jobs, location_relevant
 
-st.set_page_config(page_title='AI Job Hunter V2',page_icon='◎',layout='wide',initial_sidebar_state='expanded')
+st.set_page_config(page_title='AI Job Hunter V3',page_icon='◎',layout='wide',initial_sidebar_state='expanded')
 init_db()
 
 st.markdown('''<style>
@@ -31,8 +31,8 @@ def profile_box():
         name=st.text_input('姓名/英文名',p.get('display_name',''),key='p_name')
         email=st.text_input('邮箱',p.get('email',''),key='p_email')
         phone=st.text_input('电话',p.get('phone',''),key='p_phone')
-        city=st.text_input('目标城市',p.get('target_city') or 'Tokyo',key='p_city')
-        years=st.number_input('相关正式工作年限',0.0,30.0,float(p.get('relevant_years') or .5),.5,key='p_years')
+        city=st.text_input('目标城市',p.get('target_city') or '',key='p_city')
+        years=st.number_input('相关正式工作年限',0.0,30.0,float(p.get('relevant_years') or 0),.5,key='p_years')
         lang=st.selectbox('默认简历语言',['English','日本語','中文'],index=['English','日本語','中文'].index(p.get('preferred_language') or 'English') if (p.get('preferred_language') or 'English') in ['English','日本語','中文'] else 0,key='p_lang')
         roles=st.text_area('目标岗位',p.get('target_roles') or DEFAULT_ROLES,height=120,key='p_roles')
         if st.button('保存个人设置',use_container_width=True):
@@ -42,7 +42,7 @@ def profile_box():
 
 def ai_settings():
     with st.sidebar.expander('AI 接口',expanded=False):
-        default_model=os.environ.get('OPENAI_MODEL','gpt-6-luna')
+        default_model=os.environ.get('OPENAI_MODEL','your-model-name')
         api=st.text_input('OpenAI API Key',value=os.environ.get('OPENAI_API_KEY',''),type='password',help='仅保存在当前 Streamlit 会话；也可通过环境变量 OPENAI_API_KEY 设置。')
         model=st.text_input('模型',value=default_model)
         st.caption('无 API Key 时，岗位匹配和模板生成仍可使用；简历事实抽取/深度改写/榜单网页发现需要 AI。')
@@ -247,7 +247,7 @@ elif section=='岗位池':
             st.dataframe(df,hide_index=True,use_container_width=True,height=520)
         else: st.info('岗位池为空。')
     with tab2:
-        st.caption('BOSS、Wantedly、LinkedIn 等需要登录的平台，V2 先支持粘贴 JD；浏览器自动读取/填写放在下一阶段。')
+        st.caption('BOSS、Wantedly、LinkedIn 等需要登录的平台，V3.0 先支持粘贴 JD；浏览器自动读取/填写放在后续版本。')
         with st.form('manual_job'):
             a,b=st.columns(2); company=a.text_input('公司'); title=b.text_input('岗位')
             c,d=st.columns(2); city=c.text_input('地点',profile.get('target_city') or 'Tokyo'); source=d.selectbox('来源',['BOSS直聘','Wantedly','Green','BizReach','LinkedIn','Indeed','Career page','Other'])
@@ -328,7 +328,7 @@ elif section=='投递进度':
             applied=str(datetime.datetime.now().isoformat(timespec='minutes')) if new=='已投递' and not a.get('applied_at') else a.get('applied_at','')
             execute('UPDATE applications SET status=?,notes=?,applied_at=?,updated_at=datetime(\'now\') WHERE id=?',(new,notes,applied,a['id'])); st.rerun()
         if a.get('url'): c2.link_button('打开岗位页面',a['url'],use_container_width=True)
-        st.caption('V2 暂时做到“材料准备 + 原岗位跳转 + 状态跟踪”。浏览器自动填写/上传/最后确认提交会放在 V2.1 的 Playwright/浏览器扩展层。')
+        st.caption('V3.0 暂时做到“材料准备 + 原岗位跳转 + 状态跟踪”。浏览器自动填写/上传/最后确认提交规划在后续版本的 Playwright/浏览器扩展层。')
 
 elif section=='市场能力':
     st.title('市场能力 / 高频技能')

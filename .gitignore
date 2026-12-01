@@ -21,3 +21,9 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+# Local user data & generated reports — each user's own data stays local
+# and is never committed (seed_data.py can rebuild a demo DB).
+jobhunter.db
+output/
+# Personal screening settings (copy config.example.json to create it)
+config.json

@@ -46,5 +46,10 @@ def fetch_jobs(source, token):
 
 def location_relevant(text, target='Tokyo'):
     t=(text or '').lower(); target=(target or '').lower()
+    # Negation-aware: "no remote option" must not count as remote.
+    for p in [r'(no|not|non|never|without)[^.。\n]{0,25}(remote|リモート|在宅|hybrid)',
+              r'(remote|リモート|在宅|hybrid)[^.。\n]{0,20}(not|unavailable|不可|なし|対象外)',
+              r'(リモート|在宅)(勤務)?(不可|なし|対象外|対応不可)', r'フル出社|出社必須|常駐必須']:
+        t=re.sub(p,' ',t,flags=re.I)
     keys=[target,'tokyo','japan','日本','東京','remote','リモート','在宅','apac','asia pacific','hybrid','ハイブリッド']
     return any(k and k in t for k in keys)

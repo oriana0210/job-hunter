@@ -1,17 +1,80 @@
-# AI Job Hunter V2 — Personal MVP
+# Job Hunter — A Configurable Job-Screening Assistant
 
-V2 已按 Job Command Center 原型重构，数据仍默认保存在本机 SQLite，但表结构按未来 SaaS / 多 Connector 扩展设计。
+**Version 3.0.1** — see `VERSION` and the Changelog below. Lineage: V2.0 "Command Center" (single-user local MVP) → V2.1 (hard-gate screening, fuzzy matching, CLI) → V3.0 (productisation: per-user configuration, no personal data in the base layer).
 
-## 启动（Windows PowerShell）
+Job Hunter helps **any job seeker** collect postings and screen them against
+**their own** hard rules and skills, instead of scrolling hundreds of
+irrelevant listings. The screening engine is the core; every threshold is
+configuration, and every user's data stays in their own local database —
+**nothing personal ships in this repository.**
 
-如果你已经有 `.venv`：
+## Features
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m streamlit run app.py
+- **Connectors (public ATS APIs)** — fetch live postings from Greenhouse,
+  Lever and Ashby public job boards; manual import for any other source.
+- **Hard-gate screening (user-configured)** — postings that fail a hard rule
+  are rejected up front (grade **X**) with a traceable reason, before any
+  scoring:
+  - *Language*: a posting requiring more Japanese than your configured level
+    (JLPT N1/N2, native, fluent, business-level …) is rejected.
+  - *Experience*: if you set a cap (`max_required_years`), postings requiring
+    more are rejected. Leave it `null` and there is no hard cap.
+  - *Location*: postings outside your target city (and not remote/hybrid)
+    are down-scored.
+- **Fuzzy skill matching** — exact substring → synonym map (PostgreSQL ↔
+  Postgres, k8s ↔ Kubernetes, JS ↔ JavaScript …) → fuzzy similarity
+  (rapidfuzz if installed, difflib otherwise).
+- **A–X grading & ranked reports** — soft scoring (skills, years, location,
+  role fit, company score) grades what passes the gates A/B/C/D; the CLI
+  writes a dated Markdown report with a separate section listing every X
+  reject and why.
+- **Fact-locked experience base** — your work/project/education facts are
+  stored structured and locked; the optional AI resume tailoring may only
+  re-organise those facts, never invent numbers, skills or results.
+- **Optional AI features** — resume fact extraction, per-posting tailored
+  resumes (DOCX + PDF), application copy and company discovery, all behind
+  your own OpenAI API key. Everything above works without one.
+
+## Quick demo (fictional data, 1 minute)
+
+```bash
+python3 seed_data.py --demo     # loads examples/ (fictional candidate + postings)
+python3 screen.py --demo        # writes output/report-YYYY-MM-DD.md
 ```
 
-第一次运行：
+The sample postings are designed to show each behaviour: a clean pass, a
+JLPT N2 hard reject, a business-Japanese hard reject, an over-the-cap
+experience reject, a PostgreSQL/Postgres synonym match, a remote pass, and
+an out-of-city down-score. `examples/sample_profile.json` shows one
+possible configuration (Japanese level `daily`, experience cap 2 years) —
+it is an example, not a default persona.
+
+## Configuration
+
+Screening settings are **yours**, set in one of two places:
+
+1. **UI** — run the app (below) and fill in 个人设置 in the sidebar
+   (stored in your local `jobhunter.db`).
+2. **CLI** — copy the example and edit it:
+
+```bash
+cp config.example.json config.json   # gitignored — never committed
+```
+
+| Field | Meaning |
+|---|---|
+| `target_city` | City you want to work in; `""` = no preference. |
+| `japanese_level` | Your level: `none` / `daily` / `business` / `N2` / `N1` / `native`. Postings requiring more are hard-rejected. |
+| `max_required_years` | Hard cap on required experience; `null` = gate off. |
+| `relevant_years` | Your years of experience (soft scoring only). |
+| `own_skills` | Your skills, used for matching before you build an experience base. |
+| `target_roles` | Roles you target (reporting). |
+
+Resolution order for the CLI: DB profile (if filled in) → `config.json` →
+a clear "no profile configured" message. `screen.py --demo` always uses
+the fictional example profile.
+
+## Run the UI
 
 ```powershell
 python -m venv .venv
@@ -19,49 +82,64 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-浏览器打开 `http://localhost:8501`。
+Browser opens at `http://localhost:8501`. Initialise an empty database
+first with `python3 seed_data.py` (no arguments).
 
-## V2 已完成
+## Scheduled runs
 
-- Job Command Center：首页指标、A/B/C/D、岗位筛选、详情、市场高频技能。
-- Experience Knowledge Base：PDF/DOCX/TXT/MD 简历导入；有 API Key 时 AI 只抽取可回溯事实。
-- Fact Layer：工作/项目/教育/技能/语言/证书结构化保存，默认事实锁定。
-- Company Discovery：维护榜单主题；可使用 OpenAI Responses API Web Search 自动发现榜单公司与东京/日本机会。
-- ATS Connectors：Greenhouse、Lever、Ashby 公开 Job Board 抓取。
-- Job Pool：手动导入 BOSS/Wantedly/LinkedIn 等 JD，并自动 A/B/C/D 分级。
-- Match Engine：技能、年限、地点、岗位成长方向与 Company Score 分开计算。
-- Tailored Resume：基于真实经历选取内容；AI 可重组表达，但禁止编造数字/项目/成果。
-- 输出：DOCX + PDF，文件名自动按 姓名_公司_岗位_日期_语言 生成。
-- Application Copy：BOSS / LinkedIn / Wantedly / 邮件等招呼语与邮件材料。
-- Application Pipeline：材料完成、已投递、HR 联系、面试、Offer、Rejected 状态跟踪。
-- Market Intelligence：统计岗位池高频技能并找出当前经历库缺口。
+`run_scheduled.sh` / `run_scheduled.bat` fetch fresh postings for the
+companies stored in your DB, then re-run the CLI screening.
 
-## AI 设置
+Windows Task Scheduler: create a daily 08:00 task running
+`run_scheduled.bat` with "Start in" set to this folder.
 
-可在左侧直接临时输入 `OpenAI API Key`，或在 PowerShell 设置：
+Linux/macOS cron:
 
-```powershell
-$env:OPENAI_API_KEY="你的key"
-$env:OPENAI_MODEL="gpt-6-luna"
+```cron
+0 8 * * *  cd /path/to/job-hunter && ./run_scheduled.sh >> run.log 2>&1
 ```
 
-API Key 不写入 SQLite。
+## AI settings (optional)
 
-> “榜单智能发现”会调用 OpenAI API 的 Web Search 工具，属于付费 API 调用。若账号/模型没有该工具权限，页面会显示错误，不影响其它本地功能。
+Set your own key in the sidebar, or via environment:
 
-## 数据安全
+```powershell
+$env:OPENAI_API_KEY="your-key"
+$env:OPENAI_MODEL="your-model-name"
+```
 
-- `jobhunter.db` 默认位于项目目录，简历事实和投递记录保存在本机。
-- 使用 AI 功能时，相关 JD 与被选中的经历会发送到你配置的 AI API。
-- 所有 AI 简历提示都明确要求：不得生成原始事实库中不存在的数字、技能、项目、语言能力或成果。
+The API key is never written to SQLite. Note: company discovery uses the
+OpenAI web-search tool (a paid API call); if your account/model lacks that
+tool the page shows an error and everything else keeps working.
 
-## 与 V1 的关系
+## Data safety
 
-建议把旧版 `jobhunter.db` 复制到 V2 目录再启动。V2 会尝试迁移旧版 `experience` 表到新的 `experiences` 表；旧数据不会主动删除。
+- `jobhunter.db`, `config.json` and `output/` are gitignored: your resume
+  facts, settings and application records live only on your machine.
+- When AI features are used, the relevant JD and selected facts are sent
+  to the AI API **you** configured.
+- All AI resume prompts require: never generate numbers, skills, projects,
+  language abilities or results that are not in the fact base.
 
-## 下一阶段 V2.1
+## Changelog
 
-- Playwright / 浏览器扩展：读取当前招聘页、自动填表、上传对应简历，在 Submit 前停止等待确认。
-- BOSS / Wantedly / LinkedIn 页面适配器。
-- 证书 Intelligence：官方考试价格、形式、有效期、预约信息、官方通过率披露情况。
-- 定时岗位扫描与每周 Career Intelligence 报告。
+### V3.0.1 — Remote-negation fix
+- Soft location check is now negation-aware: "no remote option", "リモート不可", "フル出社" no longer count as remote (matching engine and connectors).
+
+### V3.0.0 — Productisation
+- Screening rules moved out of the code into per-user configuration
+  (DB profile / `config.json`); the experience hard gate now applies only
+  when a cap is configured; personal seed data replaced by fictional
+  `examples/` with a `--demo` mode; README repositioned as a
+  general-purpose tool for any job seeker.
+
+### V2.1 — Hard gates & fuzzy matching
+- Two-stage screening (hard gate → A–D scoring), Japanese-requirement
+  detection (negation-aware year extraction), three-stage skill matching
+  (exact → synonyms → fuzzy), stdlib CLI screening with ranked Markdown
+  reports, scheduled runs.
+
+### V2.0 — Command Center (original)
+- SQLite data layer with legacy migration, fact-locked experience base,
+  Greenhouse/Lever/Ashby connectors, A/B/C/D grading, AI resume tailoring
+  with DOCX/PDF export, application pipeline, market-skill statistics.

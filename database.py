@@ -51,9 +51,9 @@ def init_db():
       display_name TEXT DEFAULT '',
       email TEXT DEFAULT '',
       phone TEXT DEFAULT '',
-      target_city TEXT DEFAULT 'Tokyo',
-      relevant_years REAL DEFAULT 0.5,
-      preferred_language TEXT DEFAULT 'English',
+      target_city TEXT DEFAULT '',
+      relevant_years REAL DEFAULT 0,
+      preferred_language TEXT DEFAULT '',
       target_roles TEXT DEFAULT '',
       updated_at TEXT
     );
@@ -79,7 +79,7 @@ def init_db():
       name TEXT NOT NULL UNIQUE,
       source_type TEXT DEFAULT '',
       board_token TEXT DEFAULT '',
-      city TEXT DEFAULT 'Tokyo',
+      city TEXT DEFAULT '',
       career_url TEXT DEFAULT '',
       ranking_source TEXT DEFAULT '',
       ranking_note TEXT DEFAULT '',
@@ -200,6 +200,15 @@ def init_db():
                     vals=tuple(r)
                     c.execute('INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created) VALUES(?,?,?,?,?,?,?,?)', (legacy_companies.get(vals[0]),)+vals)
         c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('v1_migrated',?)", (datetime.now().isoformat(timespec='seconds'),))
+    # Profile hard-gate settings (columns added in place for old DBs).
+    # japanese_level: generic default 'daily' (see config.example.json).
+    # max_required_years: NULL default = no hard experience cap unless the
+    # user configures one.
+    pcols = _columns(c, 'profile')
+    if 'japanese_level' not in pcols:
+        c.execute("ALTER TABLE profile ADD COLUMN japanese_level TEXT DEFAULT 'daily'")
+    if 'max_required_years' not in pcols:
+        c.execute("ALTER TABLE profile ADD COLUMN max_required_years REAL")
     c.commit(); c.close()
 
 
@@ -217,12 +226,21 @@ def executemany(sql, seq):
 
 def get_profile():
     r = rows('SELECT * FROM profile WHERE id=1')
-    return dict(r[0]) if r else {}
+    d = dict(r[0]) if r else {}
+    # Hard-gate inputs used by matching.hard_gate. japanese_level falls back
+    # to the generic 'daily' default; max_required_years stays None (= no
+    # hard cap) unless the user configured one.
+    if not d.get('japanese_level'):
+        d['japanese_level'] = 'daily'
+    return d
 
 
 def save_profile(data):
-    execute('''UPDATE profile SET display_name=?,email=?,phone=?,target_city=?,relevant_years=?,preferred_language=?,target_roles=?,updated_at=datetime('now') WHERE id=1''',
-            (data.get('display_name',''), data.get('email',''), data.get('phone',''), data.get('target_city','Tokyo'), float(data.get('relevant_years',0.5)), data.get('preferred_language','English'), data.get('target_roles','')))
+    current = get_profile()
+    japanese_level = data.get('japanese_level', current.get('japanese_level') or 'daily')
+    max_years = data.get('max_required_years', current.get('max_required_years'))
+    execute('''UPDATE profile SET display_name=?,email=?,phone=?,target_city=?,relevant_years=?,preferred_language=?,target_roles=?,japanese_level=?,max_required_years=?,updated_at=datetime('now') WHERE id=1''',
+            (data.get('display_name',''), data.get('email',''), data.get('phone',''), data.get('target_city',''), float(data.get('relevant_years',0) or 0), data.get('preferred_language',''), data.get('target_roles',''), japanese_level, max_years))
 
 
 def upsert_match(job_id, result):

@@ -5,15 +5,16 @@ import re
 import pandas as pd
 import streamlit as st
 
-from database import init_db, rows, execute, get_profile, save_profile, upsert_match, add_or_get_application, get_user_rules, add_user_rule, delete_user_rule, set_user_rule_enabled
+from database import init_db, seed_preset_companies, rows, execute, get_profile, save_profile, upsert_match, add_or_get_application, get_user_rules, add_user_rule, delete_user_rule, set_user_rule_enabled
 from matching import analyze_job, rank_experiences, skill_market_stats, DEFAULT_SKILLS, infer_role_group
 from resume_tools import parse_uploaded_file, safe_filename, resume_docx_bytes, resume_pdf_bytes
 from ai_service import extract_resume_facts, tailor_resume, application_copy, discover_companies_web
 from resume_parser import parse_resume_facts
 from connectors import fetch_jobs, location_relevant
 
-st.set_page_config(page_title='AI Job Hunter V4',page_icon='◎',layout='wide',initial_sidebar_state='expanded')
+st.set_page_config(page_title='AI Job Hunter V4.1',page_icon='◎',layout='wide',initial_sidebar_state='expanded')
 init_db()
+seed_preset_companies()
 
 from ui_theme import apply_theme, hero
 apply_theme()
@@ -217,7 +218,7 @@ elif section=='经历库':
                             with st.spinner('正在抽取，仅保留可回溯事实…'):
                                 st.session_state['resume_facts']=extract_resume_facts(text,api_key,ai_model)
                     else:
-                        st.button('AI 提取事实（可选，需 API Key）',disabled=True,use_container_width=True)
+                        st.button('AI 提取事实（可选增强，填密钥后可用）',disabled=True,use_container_width=True)
             except Exception as e: st.error(str(e))
         facts=st.session_state.get('resume_facts',[])
         if facts:
@@ -254,7 +255,7 @@ elif section=='公司发现':
         st.dataframe(pd.DataFrame(sources)[['name','category','query']] if sources else pd.DataFrame(),hide_index=True,use_container_width=True)
         chosen_names=st.multiselect('本次扫描榜单主题',[x['name'] for x in sources],default=[x['name'] for x in sources[:4]])
         if st.button('搜索榜单并发现东京 / 日本机会',type='primary'):
-            if not api_key: st.error('该功能需要 OpenAI API Key，因为它使用模型的 Web Search 工具检索最新榜单和公司招聘信息。')
+            if not api_key: st.info('这是可选的 AI 增强功能：填了自己的 OpenAI 密钥后，可以让 AI 联网帮你找新公司。不用也没关系 — 主流程不受影响：到「公司库 / ATS」页签用预置公司库（已内置 18 家），或在「抓取岗位」页签一键抓取，岗位就会进池并自动筛选。')
             else:
                 q=[x['query'] for x in sources if x['name'] in chosen_names]
                 try:
@@ -323,7 +324,7 @@ elif section=='岗位池':
             st.dataframe(df,hide_index=True,use_container_width=True,height=520)
         else: st.info('岗位池为空。')
     with tab2:
-        st.caption('BOSS、Wantedly、LinkedIn、Indeed 等需要登录的平台，V4 不做登录抓取（平台条款、验证码与封号风险，见 README），统一用粘贴 JD 入库。')
+        st.caption('附加功能（不是主流程）：主流程是系统按你的个人信息和限制条件，自动从各公司的公开招聘接口合法抓取岗位进池。BOSS、Wantedly、LinkedIn、Indeed 等需要登录的平台没有合法的自动抓取方式（平台条款、验证码与封号风险，见 README），在那些平台看到的好岗位，可以在这里粘贴 JD 手动补进池子，照样参与筛选。')
         with st.form('manual_job'):
             a,b=st.columns(2); company=a.text_input('公司'); title=b.text_input('岗位')
             c,d=st.columns(2); city=c.text_input('地点',profile.get('target_city') or 'Tokyo'); source=d.selectbox('来源',['BOSS直聘','Wantedly','Green','BizReach','LinkedIn','Indeed','Career page','Other'])

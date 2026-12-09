@@ -235,6 +235,43 @@ def init_db():
     c.commit(); c.close()
 
 
+def seed_preset_companies():
+    """Seed the built-in company library on first run.
+
+    The product's main flow is: the user enters a profile and constraints,
+    and the system fetches postings from public sources on its own. That only
+    works if the company library is not empty out of the box, so when the
+    companies table is empty we insert preset_companies.json (every token
+    verified live against the ATS public API). Existing user data is never
+    touched: seeding runs only on an empty table.
+    """
+    c = connect()
+    try:
+        n = c.execute('SELECT COUNT(*) FROM companies').fetchone()[0]
+    except sqlite3.OperationalError:
+        return 0
+    if n:
+        return 0
+    path = Path(__file__).with_name('preset_companies.json')
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return 0
+    inserted = 0
+    for co in data.get('companies', []):
+        name = (co.get('name') or '').strip()
+        token = (co.get('board_token') or '').strip()
+        src = (co.get('source_type') or '').strip()
+        if not name or not token or src not in ('Greenhouse', 'Lever', 'Ashby'):
+            continue
+        c.execute('''INSERT OR IGNORE INTO companies(name,source_type,board_token,city,career_url,ranking_source,quality_score,growth_score,salary_score,location_score,ai_score)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                  (name, src, token, 'Tokyo', '', 'preset library (API-verified)', 70, 70, 60, 80, 70))
+        inserted += c.execute('SELECT changes()').fetchone()[0]
+    c.commit()
+    return inserted
+
+
 def rows(sql, params=()):
     c = connect(); out = c.execute(sql, params).fetchall(); c.close(); return out
 

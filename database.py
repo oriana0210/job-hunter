@@ -171,6 +171,15 @@ def init_db():
       note TEXT DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS fetch_state(
+      company_id INTEGER PRIMARY KEY,
+      status TEXT DEFAULT '',
+      fetched INTEGER DEFAULT 0,
+      kept INTEGER DEFAULT 0,
+      error TEXT DEFAULT '',
+      updated_at TEXT DEFAULT ''
+    );
     ''')
 
     defaults = [
@@ -270,6 +279,37 @@ def seed_preset_companies():
         inserted += c.execute('SELECT changes()').fetchone()[0]
     c.commit()
     return inserted
+
+
+def get_fetch_state():
+    """Checkpoint table for resumable fetching: one row per company.
+
+    A fetch run records started/done/failed per company and commits after
+    every company, so an interrupted run (browser closed, app slept, network
+    drop) loses at most the one company in flight. The next run skips
+    companies still fresh and resumes with the rest.
+    """
+    try:
+        return {r['company_id']: dict(r) for r in rows('SELECT * FROM fetch_state')}
+    except Exception:
+        return {}
+
+
+def mark_fetch(company_id, status, fetched=0, kept=0, error=''):
+    execute('''INSERT INTO fetch_state(company_id,status,fetched,kept,error,updated_at)
+               VALUES(?,?,?,?,?,datetime('now'))
+               ON CONFLICT(company_id) DO UPDATE SET status=excluded.status,fetched=excluded.fetched,kept=excluded.kept,error=excluded.error,updated_at=excluded.updated_at''',
+            (company_id, status, fetched, kept, error))
+
+
+def fetch_is_fresh(state_row, max_age_hours=6):
+    if not state_row or state_row.get('status') != 'done':
+        return False
+    try:
+        t = datetime.fromisoformat(state_row.get('updated_at') or '')
+    except ValueError:
+        return False
+    return (datetime.utcnow() - t).total_seconds() < max_age_hours * 3600
 
 
 def rows(sql, params=()):

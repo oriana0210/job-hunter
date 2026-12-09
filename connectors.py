@@ -1,8 +1,29 @@
 import re
+import time
 import requests
 from bs4 import BeautifulSoup
 
 UA={'User-Agent':'Mozilla/5.0 AIJobHunter/2.0 personal-use'}
+
+
+def _get(url, **kw):
+    """GET with retry: a transient network error must not kill a fetch run.
+
+    3 attempts, backoff 1s then 2s, 20s timeout per attempt. Only the last
+    failure is raised, so the caller can mark that one company failed and
+    move on to the next.
+    """
+    last = None
+    for attempt in range(3):
+        try:
+            r = requests.get(url, headers=UA, timeout=20, **kw)
+            r.raise_for_status()
+            return r
+        except Exception as e:
+            last = e
+            if attempt < 2:
+                time.sleep(1 + attempt)
+    raise last
 
 
 def clean_html(x):
@@ -10,7 +31,7 @@ def clean_html(x):
 
 
 def fetch_greenhouse(token):
-    r=requests.get(f'https://boards-api.greenhouse.io/v1/boards/{token}/jobs',params={'content':'true'},headers=UA,timeout=20); r.raise_for_status()
+    r=_get(f'https://boards-api.greenhouse.io/v1/boards/{token}/jobs',params={'content':'true'})
     out=[]
     for j in r.json().get('jobs',[]):
         out.append({'title':j.get('title',''),'city':(j.get('location') or {}).get('name',''),'url':j.get('absolute_url',''),'jd':clean_html(j.get('content','')),'source':'Greenhouse'})
@@ -18,7 +39,7 @@ def fetch_greenhouse(token):
 
 
 def fetch_lever(token):
-    r=requests.get(f'https://api.lever.co/v0/postings/{token}',params={'mode':'json'},headers=UA,timeout=20); r.raise_for_status()
+    r=_get(f'https://api.lever.co/v0/postings/{token}',params={'mode':'json'})
     out=[]
     for j in r.json():
         detail=(j.get('descriptionPlain') or '')+' '+ ' '.join(clean_html(i.get('content','')) for i in j.get('lists',[]))
@@ -27,7 +48,7 @@ def fetch_lever(token):
 
 
 def fetch_ashby(token):
-    r=requests.get(f'https://api.ashbyhq.com/posting-api/job-board/{token}',params={'includeCompensation':'true'},headers=UA,timeout=20); r.raise_for_status()
+    r=_get(f'https://api.ashbyhq.com/posting-api/job-board/{token}',params={'includeCompensation':'true'})
     out=[]
     for j in r.json().get('jobs',[]):
         desc=clean_html(j.get('descriptionHtml') or j.get('descriptionPlain') or '')

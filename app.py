@@ -5,7 +5,7 @@ import re
 import pandas as pd
 import streamlit as st
 
-from database import init_db, seed_preset_companies, rows, execute, get_profile, save_profile, upsert_match, add_or_get_application, get_user_rules, add_user_rule, delete_user_rule, set_user_rule_enabled
+from database import init_db, seed_preset_companies, rows, execute, get_profile, save_profile, upsert_match, add_or_get_application, get_user_rules, add_user_rule, delete_user_rule, set_user_rule_enabled, get_fetch_state, mark_fetch, fetch_is_fresh
 from matching import analyze_job, rank_experiences, skill_market_stats, DEFAULT_SKILLS, infer_role_group
 from resume_tools import parse_uploaded_file, safe_filename, resume_docx_bytes, resume_pdf_bytes
 from ai_service import extract_resume_facts, tailor_resume, application_copy, discover_companies_web
@@ -297,22 +297,40 @@ elif section=='公司发现':
             st.success(st.session_state['fetch_receipt'])
             for w in st.session_state.get('fetch_warnings',[]):
                 st.warning(w)
-        if st.button('抓取所有可用公司岗位',type='primary',disabled=not comps):
-            total=0; kept=0; warnings=[]
+        # Resumable fetching: progress is checkpointed per company in the DB
+        # (fetch_state), and every company commits before the next starts.
+        # If the run is interrupted (tab closed, app sleeps, network drop),
+        # at most the in-flight company is lost; clicking again resumes —
+        # companies fetched within 6 hours are skipped as still fresh.
+        state=get_fetch_state()
+        done_n=sum(1 for co in comps if fetch_is_fresh(state.get(co['id'])))
+        if comps: st.caption(f'断点状态：{done_n} / {len(comps)} 家在 6 小时内已抓取（再点抓取会自动跳过），其余为待抓或已过期。中途关掉页面不会丢已抓数据，再次点击即从断点继续。')
+        force=st.checkbox('强制全部重抓（忽略 6 小时新鲜期）',value=False)
+        if st.button('开始 / 继续抓取（断点续跑）',type='primary',disabled=not comps):
+            total=0; kept=0; warnings=[]; skipped=0; failed=0; fetched_co=0
             bar=st.progress(0)
-            with st.spinner('正在从各公司公开接口抓取岗位，大公司岗位多，可能需要几十秒…'):
+            with st.spinner('正在逐家抓取（每家完成立即存库，可随时中断）…'):
                 for i,co in enumerate(comps):
+                    if not force and fetch_is_fresh(state.get(co['id'])):
+                        skipped+=1; bar.progress((i+1)/len(comps)); continue
+                    mark_fetch(co['id'],'started')
                     try:
                         items=fetch_jobs(co['source_type'],co['board_token'])
-                        total+=len(items)
+                        c_total=len(items); c_kept=0
                         for x in items:
                             if not location_relevant((x.get('city','')+' '+x.get('jd','')),profile.get('target_city') or 'Tokyo'): continue
-                            execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text) VALUES(?,?,?,?,?,?,?,?,?)''',(co['id'],co['name'],x['title'],x.get('city',''),x.get('url',''),x.get('jd',''),x.get('source',''),str(datetime.date.today()),x.get('salary_text',''))); kept+=1
-                    except Exception as e: warnings.append(f"{co['name']}: {e}")
+                            execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text) VALUES(?,?,?,?,?,?,?,?,?)''',(co['id'],co['name'],x['title'],x.get('city',''),x.get('url',''),x.get('jd',''),x.get('source',''),str(datetime.date.today()),x.get('salary_text',''))); c_kept+=1
+                        mark_fetch(co['id'],'done',c_total,c_kept)
+                        total+=c_total; kept+=c_kept; fetched_co+=1
+                    except Exception as e:
+                        mark_fetch(co['id'],'failed',0,0,str(e)[:200]); failed+=1; warnings.append(f"{co['name']}: {e}")
                     bar.progress((i+1)/len(comps))
-            st.session_state['fetch_receipt']=f'抓到 {total} 条公开岗位，按 Tokyo/Japan/Remote/APAC 规则保留并尝试写入 {kept} 条。到「岗位池」或「控制台」查看。'
+            st.session_state['fetch_receipt']=f'本次新抓 {fetched_co} 家、跳过（6 小时内已抓）{skipped} 家、失败 {failed} 家；共抓到 {total} 条公开岗位，保留并尝试写入 {kept} 条。到「岗位池」或「控制台」查看。如有中断，再点一次即从断点继续。'
             st.session_state['fetch_warnings']=warnings
             st.rerun()
+        state=get_fetch_state()
+        rows_out=[{'公司':co['name'],'状态':{'done':'✅ 已抓取','failed':'❌ 失败','started':'⏳ 中断于此家'}.get((state.get(co['id']) or {}).get('status',''),'未抓取'),'抓到':(state.get(co['id']) or {}).get('fetched',0),'写入':(state.get(co['id']) or {}).get('kept',0),'更新时间(UTC)':(state.get(co['id']) or {}).get('updated_at','')} for co in comps]
+        if rows_out: st.dataframe(pd.DataFrame(rows_out),hide_index=True,use_container_width=True)
 
 elif section=='岗位池':
     st.title('岗位池')

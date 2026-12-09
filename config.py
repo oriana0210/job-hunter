@@ -13,7 +13,12 @@ CONFIG_PATH = HERE / 'config.json'
 
 KNOWN_KEYS = ('target_city', 'japanese_level', 'max_required_years',
               'relevant_years', 'own_skills', 'target_roles',
-              'display_name', 'email', 'phone', 'preferred_language')
+              'display_name', 'email', 'phone', 'preferred_language',
+              # V4.0.0 hard gates + keyword rule builder. 'user_rules' is a
+              # list of {'pattern','action','enabled','note'} dicts that
+              # screen.py injects into the profile as '_user_rules'.
+              'english_level', 'chinese_level', 'min_salary', 'work_style',
+              'user_rules')
 
 
 def config_exists():

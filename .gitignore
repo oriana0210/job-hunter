@@ -27,3 +27,8 @@ jobhunter.db
 output/
 # Personal screening settings (copy config.example.json to create it)
 config.json
+
+# Streamlit secrets & AI tooling working files (local only)
+.streamlit/secrets.toml
+AGENTS.md
+CLAUDE.md

@@ -162,6 +162,15 @@ def init_db():
       enabled INTEGER DEFAULT 1,
       last_run TEXT DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS user_rules(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pattern TEXT NOT NULL,
+      action TEXT NOT NULL DEFAULT 'reject',
+      enabled INTEGER DEFAULT 1,
+      note TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
     ''')
 
     defaults = [
@@ -209,6 +218,20 @@ def init_db():
         c.execute("ALTER TABLE profile ADD COLUMN japanese_level TEXT DEFAULT 'daily'")
     if 'max_required_years' not in pcols:
         c.execute("ALTER TABLE profile ADD COLUMN max_required_years REAL")
+    # V4.0.0 hard-gate columns (same in-place ALTER migration pattern, so
+    # pre-V4 databases upgrade smoothly and keep all existing data):
+    # english_level / chinese_level: NULL = gate OFF until the user sets one.
+    # min_salary: JPY integer, NULL/0 = gate OFF.
+    # work_style: 'any' (default) / 'onsite' / 'hybrid' / 'remote' /
+    # 'hybrid_or_remote'.
+    if 'english_level' not in pcols:
+        c.execute("ALTER TABLE profile ADD COLUMN english_level TEXT")
+    if 'chinese_level' not in pcols:
+        c.execute("ALTER TABLE profile ADD COLUMN chinese_level TEXT")
+    if 'min_salary' not in pcols:
+        c.execute("ALTER TABLE profile ADD COLUMN min_salary INTEGER")
+    if 'work_style' not in pcols:
+        c.execute("ALTER TABLE profile ADD COLUMN work_style TEXT DEFAULT 'any'")
     c.commit(); c.close()
 
 
@@ -229,9 +252,16 @@ def get_profile():
     d = dict(r[0]) if r else {}
     # Hard-gate inputs used by matching.hard_gate. japanese_level falls back
     # to the generic 'daily' default; max_required_years stays None (= no
-    # hard cap) unless the user configured one.
+    # hard cap) unless the user configured one. V4: english_level /
+    # chinese_level stay None/'' (= that language gate is OFF) until set;
+    # min_salary stays None (= salary gate OFF); work_style defaults 'any'.
     if not d.get('japanese_level'):
         d['japanese_level'] = 'daily'
+    d.setdefault('english_level', None)
+    d.setdefault('chinese_level', None)
+    d.setdefault('min_salary', None)
+    if not d.get('work_style'):
+        d['work_style'] = 'any'
     return d
 
 
@@ -239,8 +269,54 @@ def save_profile(data):
     current = get_profile()
     japanese_level = data.get('japanese_level', current.get('japanese_level') or 'daily')
     max_years = data.get('max_required_years', current.get('max_required_years'))
-    execute('''UPDATE profile SET display_name=?,email=?,phone=?,target_city=?,relevant_years=?,preferred_language=?,target_roles=?,japanese_level=?,max_required_years=?,updated_at=datetime('now') WHERE id=1''',
-            (data.get('display_name',''), data.get('email',''), data.get('phone',''), data.get('target_city',''), float(data.get('relevant_years',0) or 0), data.get('preferred_language',''), data.get('target_roles',''), japanese_level, max_years))
+    english_level = data.get('english_level', current.get('english_level'))
+    chinese_level = data.get('chinese_level', current.get('chinese_level'))
+    min_salary = data.get('min_salary', current.get('min_salary'))
+    if min_salary not in (None, ''):
+        try:
+            min_salary = int(float(min_salary))
+        except (TypeError, ValueError):
+            min_salary = None
+    else:
+        min_salary = None
+    work_style = data.get('work_style', current.get('work_style') or 'any') or 'any'
+    execute('''UPDATE profile SET display_name=?,email=?,phone=?,target_city=?,relevant_years=?,preferred_language=?,target_roles=?,japanese_level=?,max_required_years=?,english_level=?,chinese_level=?,min_salary=?,work_style=?,updated_at=datetime('now') WHERE id=1''',
+            (data.get('display_name',''), data.get('email',''), data.get('phone',''), data.get('target_city',''), float(data.get('relevant_years',0) or 0), data.get('preferred_language',''), data.get('target_roles',''), japanese_level, max_years, english_level or None, chinese_level or None, min_salary, work_style))
+
+
+def get_user_rules(only_enabled=False):
+    """Keyword rules for the matching engine (V4 rule builder).
+
+    Returns a list of plain dicts the caller injects into the profile as
+    profile['_user_rules']; the engine itself never reads this table.
+    """
+    try:
+        rs = rows('SELECT * FROM user_rules ORDER BY id')
+    except Exception:
+        return []
+    out = []
+    for r in rs:
+        d = dict(r)
+        if only_enabled and not d.get('enabled', 1):
+            continue
+        out.append({'pattern': d.get('pattern', ''), 'action': d.get('action', 'reject'),
+                    'enabled': bool(d.get('enabled', 1)), 'note': d.get('note', ''),
+                    'id': d.get('id')})
+    return out
+
+
+def add_user_rule(pattern, action, note=''):
+    return execute('INSERT INTO user_rules(pattern,action,note) VALUES(?,?,?)',
+                   (pattern, action, note))
+
+
+def delete_user_rule(rule_id):
+    execute('DELETE FROM user_rules WHERE id=?', (int(rule_id),))
+
+
+def set_user_rule_enabled(rule_id, enabled):
+    execute('UPDATE user_rules SET enabled=? WHERE id=?',
+            (1 if enabled else 0, int(rule_id)))
 
 
 def upsert_match(job_id, result):

@@ -3,6 +3,9 @@ requests>=2.32
 beautifulsoup4>=4.12
 python-docx>=1.1
 reportlab>=4.2
+# Optional: only needed for AI fact extraction (alternative path), deep resume
+# tailoring and web company discovery. Core screening, local resume parsing
+# (resume_parser.py), matching and template copy work without it.
 openai>=2.0
 pandas>=2.2
 pypdf>=5.0

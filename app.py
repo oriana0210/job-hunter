@@ -5,25 +5,37 @@ import re
 import pandas as pd
 import streamlit as st
 
-from database import init_db, rows, execute, get_profile, save_profile, upsert_match, add_or_get_application
+from database import init_db, rows, execute, get_profile, save_profile, upsert_match, add_or_get_application, get_user_rules, add_user_rule, delete_user_rule, set_user_rule_enabled
 from matching import analyze_job, rank_experiences, skill_market_stats, DEFAULT_SKILLS, infer_role_group
 from resume_tools import parse_uploaded_file, safe_filename, resume_docx_bytes, resume_pdf_bytes
 from ai_service import extract_resume_facts, tailor_resume, application_copy, discover_companies_web
+from resume_parser import parse_resume_facts
 from connectors import fetch_jobs, location_relevant
 
-st.set_page_config(page_title='AI Job Hunter V3',page_icon='◎',layout='wide',initial_sidebar_state='expanded')
+st.set_page_config(page_title='AI Job Hunter V4',page_icon='◎',layout='wide',initial_sidebar_state='expanded')
 init_db()
 
-st.markdown('''<style>
-.block-container{padding-top:1.5rem;padding-bottom:3rem;max-width:1500px}
-[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.2);border-radius:14px;padding:12px 14px}
-.small-muted{opacity:.65;font-size:.85rem}.gradeA{font-weight:700}.section-gap{margin-top:.4rem}
-</style>''',unsafe_allow_html=True)
+from ui_theme import apply_theme, hero
+apply_theme()
+hero('Python \u00b7 Streamlit \u00b7 SQLite',
+     'Job Hunter',
+     'Company discovery \u2192 rule-based screening \u2192 match scoring \u2192 tailored resume \u2192 application tracking. '
+     'Hard rules first (language levels, experience cap, minimum salary, work style, your keyword rules), then fuzzy skill matching \u2014 every rejection carries a traceable reason.')
 
 DEFAULT_ROLES='AI Solution Engineer, Solutions Engineer, Forward Deployed Engineer, FDE, AI Engineer, LLM Engineer, AI Application Engineer, Data Engineer, Analytics Engineer, Backend Engineer, Cloud Engineer, Cloud Solution Engineer, Solutions Architect, Technical Consultant, AI Consultant, Technical PM, AI Product Manager, Implementation Engineer, Customer Engineer, Developer Advocate, Developer Relations, AI Governance, Data Governance, AI Compliance'
 
 
 def dict_rows(sql,params=()): return [dict(r) for r in rows(sql,params)]
+
+JP_LEVELS=['none','daily','business','N2','N1','native']
+LANG_LEVELS=['','none','daily','conversational','business','fluent','native']
+LEVEL_LABELS={'':'未设置（不启用该语言门槛）','none':'无基础','daily':'日常会话','conversational':'日常会话','business':'商务水平','fluent':'流利','native':'母语水平','N2':'JLPT N2','N1':'JLPT N1'}
+WORK_STYLES=['any','onsite','hybrid','remote','hybrid_or_remote']
+WORK_STYLE_LABELS={'any':'不限','onsite':'现场办公','hybrid':'Hybrid（混合办公）','remote':'全远程','hybrid_or_remote':'Hybrid 或全远程'}
+
+def _invalidate_matches():
+    # Profile gates / keyword rules changed: cached grades are stale.
+    execute('DELETE FROM job_matches')
 
 def profile_box():
     p=get_profile()
@@ -35,9 +47,52 @@ def profile_box():
         years=st.number_input('相关正式工作年限',0.0,30.0,float(p.get('relevant_years') or 0),.5,key='p_years')
         lang=st.selectbox('默认简历语言',['English','日本語','中文'],index=['English','日本語','中文'].index(p.get('preferred_language') or 'English') if (p.get('preferred_language') or 'English') in ['English','日本語','中文'] else 0,key='p_lang')
         roles=st.text_area('目标岗位',p.get('target_roles') or DEFAULT_ROLES,height=120,key='p_roles')
+        st.markdown('**硬门槛（不满足直接拒绝，等级 X）**')
+        jp_cur=str(p.get('japanese_level') or 'daily')
+        jp=st.selectbox('日语等级（岗位要求高于此等级即拒绝）',JP_LEVELS,index=JP_LEVELS.index(jp_cur) if jp_cur in JP_LEVELS else 1,format_func=lambda v:LEVEL_LABELS.get(v,v),key='p_jp_level')
+        en_cur=str(p.get('english_level') or '')
+        en=st.selectbox('英语等级（未设置 = 不启用英语门槛）',LANG_LEVELS,index=LANG_LEVELS.index(en_cur) if en_cur in LANG_LEVELS else 0,format_func=lambda v:LEVEL_LABELS.get(v,v),key='p_en_level')
+        zh_cur=str(p.get('chinese_level') or '')
+        zh=st.selectbox('中文等级（未设置 = 不启用中文门槛）',LANG_LEVELS,index=LANG_LEVELS.index(zh_cur) if zh_cur in LANG_LEVELS else 0,format_func=lambda v:LEVEL_LABELS.get(v,v),key='p_zh_level')
+        cap_on=st.checkbox('启用经验上限（岗位要求年限超过上限即拒绝）',value=p.get('max_required_years') is not None,key='p_cap_on')
+        cap_years=st.number_input('经验上限（年）',0.0,30.0,float(p.get('max_required_years') or 2),.5,key='p_cap_years')
+        salary_man=st.number_input('最低薪资（万円，0 = 不启用；仅当岗位薪资上限明确且更低时拒绝）',0.0,10000.0,float((p.get('min_salary') or 0)/10000),10.0,key='p_min_salary')
+        ws_cur=str(p.get('work_style') or 'any')
+        ws=st.selectbox('工作方式（要求 Hybrid/远程时，明确全现场的岗位即拒绝）',WORK_STYLES,index=WORK_STYLES.index(ws_cur) if ws_cur in WORK_STYLES else 0,format_func=lambda v:WORK_STYLE_LABELS.get(v,v),key='p_work_style')
         if st.button('保存个人设置',use_container_width=True):
-            save_profile({'display_name':name,'email':email,'phone':phone,'target_city':city,'relevant_years':years,'preferred_language':lang,'target_roles':roles}); st.success('已保存'); st.rerun()
+            save_profile({'display_name':name,'email':email,'phone':phone,'target_city':city,'relevant_years':years,'preferred_language':lang,'target_roles':roles,
+                          'japanese_level':jp,'english_level':en or None,'chinese_level':zh or None,
+                          'max_required_years':cap_years if cap_on else None,
+                          'min_salary':int(salary_man*10000) if salary_man>0 else None,
+                          'work_style':ws})
+            _invalidate_matches(); st.success('已保存'); st.rerun()
     return get_profile()
+
+
+def user_rules_box():
+    with st.sidebar.expander('关键词规则（排除 / 降分）',expanded=False):
+        st.caption('规则对岗位标题 + JD + 公司名做关键词匹配：reject = 命中直接拒绝（X）；downscore = 命中扣 20 分并降档。')
+        pattern=st.text_input('关键词（如 出張 / ゲーム / 客先常駐）',key='rule_pattern')
+        action=st.selectbox('动作',['reject','downscore'],format_func=lambda v:'命中即拒绝（reject）' if v=='reject' else '命中降分 -20（downscore）',key='rule_action')
+        note=st.text_input('备注（可选）',key='rule_note')
+        if st.button('添加规则',use_container_width=True):
+            if pattern.strip():
+                add_user_rule(pattern.strip(),action,note.strip()); _invalidate_matches(); st.success('规则已添加'); st.rerun()
+            else:
+                st.error('关键词不能为空。')
+        rules=get_user_rules()
+        if rules:
+            st.markdown('**已存规则**')
+            for r in rules:
+                c1,c2,c3=st.columns([2.2,1,1])
+                c1.write(f"[{'拒绝' if r['action']=='reject' else '降分'}] {r['pattern']}"+(f"（{r['note']}）" if r['note'] else ''))
+                enabled=c2.checkbox('启用',value=bool(r['enabled']),key=f"rule_en_{r['id']}")
+                if enabled!=bool(r['enabled']):
+                    set_user_rule_enabled(r['id'],enabled); _invalidate_matches(); st.rerun()
+                if c3.button('删除',key=f"rule_del_{r['id']}"):
+                    delete_user_rule(r['id']); _invalidate_matches(); st.rerun()
+        else:
+            st.info('还没有关键词规则。')
 
 
 def ai_settings():
@@ -45,10 +100,13 @@ def ai_settings():
         default_model=os.environ.get('OPENAI_MODEL','your-model-name')
         api=st.text_input('OpenAI API Key',value=os.environ.get('OPENAI_API_KEY',''),type='password',help='仅保存在当前 Streamlit 会话；也可通过环境变量 OPENAI_API_KEY 设置。')
         model=st.text_input('模型',value=default_model)
-        st.caption('无 API Key 时，岗位匹配和模板生成仍可使用；简历事实抽取/深度改写/榜单网页发现需要 AI。')
+        st.caption('无 API Key 时，简历拆分（本地规则解析）、岗位匹配和模板生成都可使用；API Key 只增强 AI 深度改写与榜单网页发现（公司发现）。')
     return api,model
 
-profile=profile_box(); api_key,ai_model=ai_settings()
+profile=profile_box(); user_rules_box(); api_key,ai_model=ai_settings()
+# V4: inject enabled keyword rules into the profile for the pure engine
+# (matching.analyze_job never reads the database itself).
+profile=dict(profile); profile['_user_rules']=get_user_rules(only_enabled=True)
 NAV=['控制台','经历库','公司发现','岗位池','申请材料','投递进度','市场能力']
 section=st.sidebar.radio('导航',NAV)
 
@@ -147,11 +205,19 @@ elif section=='经历库':
         if up:
             try:
                 text=parse_uploaded_file(up); st.text_area('解析出的原文',text,height=240)
-                if api_key:
-                    if st.button('AI 提取事实',type='primary'):
-                        with st.spinner('正在抽取，仅保留可回溯事实…'):
-                            st.session_state['resume_facts']=extract_resume_facts(text,api_key,ai_model)
-                else: st.info('填写左侧 OpenAI API Key 后，可把旧简历自动拆成工作/项目/教育/技能/语言/证书。')
+                st.info('简历拆分本地可用，不需要 API Key：本地规则解析按章节/日期/技能词表把旧简历拆成工作/项目/教育/技能/语言/证书。填写 OpenAI API Key 后可另外用 AI 提取（理解更灵活），Key 只增强深度改写和公司发现。')
+                btn_local,btn_ai=st.columns(2)
+                with btn_local:
+                    if st.button('本地规则解析',type='primary',use_container_width=True):
+                        with st.spinner('正在本地解析，仅保留原文事实…'):
+                            st.session_state['resume_facts']=parse_resume_facts(text)
+                with btn_ai:
+                    if api_key:
+                        if st.button('AI 提取事实',use_container_width=True):
+                            with st.spinner('正在抽取，仅保留可回溯事实…'):
+                                st.session_state['resume_facts']=extract_resume_facts(text,api_key,ai_model)
+                    else:
+                        st.button('AI 提取事实（可选，需 API Key）',disabled=True,use_container_width=True)
             except Exception as e: st.error(str(e))
         facts=st.session_state.get('resume_facts',[])
         if facts:
@@ -247,7 +313,7 @@ elif section=='岗位池':
             st.dataframe(df,hide_index=True,use_container_width=True,height=520)
         else: st.info('岗位池为空。')
     with tab2:
-        st.caption('BOSS、Wantedly、LinkedIn 等需要登录的平台，V3.0 先支持粘贴 JD；浏览器自动读取/填写放在后续版本。')
+        st.caption('BOSS、Wantedly、LinkedIn、Indeed 等需要登录的平台，V4 不做登录抓取（平台条款、验证码与封号风险，见 README），统一用粘贴 JD 入库。')
         with st.form('manual_job'):
             a,b=st.columns(2); company=a.text_input('公司'); title=b.text_input('岗位')
             c,d=st.columns(2); city=c.text_input('地点',profile.get('target_city') or 'Tokyo'); source=d.selectbox('来源',['BOSS直聘','Wantedly','Green','BizReach','LinkedIn','Indeed','Career page','Other'])
@@ -328,7 +394,7 @@ elif section=='投递进度':
             applied=str(datetime.datetime.now().isoformat(timespec='minutes')) if new=='已投递' and not a.get('applied_at') else a.get('applied_at','')
             execute('UPDATE applications SET status=?,notes=?,applied_at=?,updated_at=datetime(\'now\') WHERE id=?',(new,notes,applied,a['id'])); st.rerun()
         if a.get('url'): c2.link_button('打开岗位页面',a['url'],use_container_width=True)
-        st.caption('V3.0 暂时做到“材料准备 + 原岗位跳转 + 状态跟踪”。浏览器自动填写/上传/最后确认提交规划在后续版本的 Playwright/浏览器扩展层。')
+        st.caption('V4.0 做到“材料准备 + 原岗位跳转 + 状态跟踪”。浏览器自动填写/上传/最后确认提交不在 V4 范围内。')
 
 elif section=='市场能力':
     st.title('市场能力 / 高频技能')

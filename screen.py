@@ -51,7 +51,12 @@ def _map_sample_jobs(raw):
 
 
 def load_db_tables():
-    """Return (jobs, profile, experiences) from jobhunter.db, or (None,)*3."""
+    """Return (jobs, profile, experiences) from jobhunter.db, or (None,)*3.
+
+    V4: enabled keyword rules from the user_rules table (when it exists)
+    are attached to the profile as profile['_user_rules'] for the engine.
+    A pre-V4 database without that table simply yields no rules.
+    """
     import sqlite3
     db = HERE / 'jobhunter.db'
     if not db.exists():
@@ -63,6 +68,13 @@ def load_db_tables():
         prow = c.execute('SELECT * FROM profile WHERE id=1').fetchone()
         profile = dict(prow) if prow else {}
         exps = [dict(r) for r in c.execute('SELECT * FROM experiences').fetchall()]
+        try:
+            profile['_user_rules'] = [
+                {'pattern': r['pattern'], 'action': r['action'],
+                 'enabled': bool(r['enabled']), 'note': r['note'] or ''}
+                for r in c.execute('SELECT * FROM user_rules WHERE enabled=1 ORDER BY id').fetchall()]
+        except sqlite3.Error:
+            profile['_user_rules'] = []
     except sqlite3.Error:
         return None, None, None
     finally:
@@ -84,6 +96,9 @@ def resolve(demo):
     if demo:
         profile = {k: v for k, v in _load_example('sample_profile.json').items()
                    if not k.startswith('_')}
+        # Demo stays hermetic: only the sample profile's own gates apply,
+        # never the user's real keyword rules from the DB.
+        profile['_user_rules'] = []
         experiences = _load_example('sample_experiences.json')
         if db_jobs:
             return db_jobs, profile, experiences, 'jobhunter.db + examples profile (demo)'
@@ -98,9 +113,13 @@ def resolve(demo):
 
     cfg = config_mod.load_config()
     if cfg:
+        db_rules = (db_profile or {}).get('_user_rules') or []
         profile = dict(cfg)
         if not profile.get('japanese_level'):
             profile['japanese_level'] = 'daily'
+        # V4: keyword rules may come from config.json's user_rules array;
+        # enabled DB rules (attached by load_db_tables) win when present.
+        profile['_user_rules'] = db_rules if db_rules else (cfg.get('user_rules') or [])
         experiences = db_exps or []
         if not experiences and cfg.get('own_skills'):
             experiences = [{'tags': ', '.join(cfg['own_skills'])}]
@@ -147,8 +166,21 @@ def main():
     lines = [f'# Job Screening Report — {today}', '',
              f'- 数据来源：{source}｜共 {len(results)} 个岗位',
              f'- 画像硬门槛：日语水平 = {profile.get("japanese_level")}，'
-             f'经验上限 = {cap_text}，相关年限 = {profile.get("relevant_years")} 年',
-             f'- 通过硬门槛：{len(passed)}｜硬拒绝（X）：{len(rejected)}', '',
+             f'经验上限 = {cap_text}，相关年限 = {profile.get("relevant_years")} 年']
+    extra_gates = []
+    if profile.get('english_level'):
+        extra_gates.append(f'英语水平 = {profile.get("english_level")}')
+    if profile.get('chinese_level'):
+        extra_gates.append(f'中文水平 = {profile.get("chinese_level")}')
+    if profile.get('min_salary'):
+        extra_gates.append(f'最低薪资 = {float(profile["min_salary"]) / 10000:g} 万円')
+    if (profile.get('work_style') or 'any') != 'any':
+        extra_gates.append(f'工作方式 = {profile.get("work_style")}')
+    if profile.get('_user_rules'):
+        extra_gates.append(f'关键词规则 = {len(profile["_user_rules"])} 条')
+    if extra_gates:
+        lines.append('- 其他门槛（V4）：' + '，'.join(extra_gates))
+    lines += [f'- 通过硬门槛：{len(passed)}｜硬拒绝（X）：{len(rejected)}', '',
              '## 排名（通过）', '',
              '| # | 等级 | 分数 | 公司 | 岗位 | 地点 | 匹配技能 |',
              '|---|---|---|---|---|---|---|']

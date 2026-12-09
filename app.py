@@ -289,19 +289,29 @@ elif section=='公司发现':
     with tab3:
         comps=dict_rows("SELECT * FROM companies WHERE source_type IN ('Greenhouse','Lever','Ashby') AND board_token<>'' ORDER BY name")
         st.write(f'当前可自动抓取公司：**{len(comps)}**')
+        # Receipt is kept in session_state: st.rerun() discards everything
+        # rendered in the same run, so a bare st.success(...) before rerun
+        # would never be seen by the user.
+        if st.session_state.get('fetch_receipt'):
+            st.success(st.session_state['fetch_receipt'])
+            for w in st.session_state.get('fetch_warnings',[]):
+                st.warning(w)
         if st.button('抓取所有可用公司岗位',type='primary',disabled=not comps):
-            total=0; kept=0
+            total=0; kept=0; warnings=[]
             bar=st.progress(0)
-            for i,co in enumerate(comps):
-                try:
-                    items=fetch_jobs(co['source_type'],co['board_token'])
-                    total+=len(items)
-                    for x in items:
-                        if not location_relevant((x.get('city','')+' '+x.get('jd','')),profile.get('target_city') or 'Tokyo'): continue
-                        execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text) VALUES(?,?,?,?,?,?,?,?,?)''',(co['id'],co['name'],x['title'],x.get('city',''),x.get('url',''),x.get('jd',''),x.get('source',''),str(datetime.date.today()),x.get('salary_text',''))); kept+=1
-                except Exception as e: st.warning(f"{co['name']}: {e}")
-                bar.progress((i+1)/len(comps))
-            st.success(f'抓到 {total} 条公开岗位，按 Tokyo/Japan/Remote/APAC 规则保留并尝试写入 {kept} 条。'); st.rerun()
+            with st.spinner('正在从各公司公开接口抓取岗位，大公司岗位多，可能需要几十秒…'):
+                for i,co in enumerate(comps):
+                    try:
+                        items=fetch_jobs(co['source_type'],co['board_token'])
+                        total+=len(items)
+                        for x in items:
+                            if not location_relevant((x.get('city','')+' '+x.get('jd','')),profile.get('target_city') or 'Tokyo'): continue
+                            execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text) VALUES(?,?,?,?,?,?,?,?,?)''',(co['id'],co['name'],x['title'],x.get('city',''),x.get('url',''),x.get('jd',''),x.get('source',''),str(datetime.date.today()),x.get('salary_text',''))); kept+=1
+                    except Exception as e: warnings.append(f"{co['name']}: {e}")
+                    bar.progress((i+1)/len(comps))
+            st.session_state['fetch_receipt']=f'抓到 {total} 条公开岗位，按 Tokyo/Japan/Remote/APAC 规则保留并尝试写入 {kept} 条。到「岗位池」或「控制台」查看。'
+            st.session_state['fetch_warnings']=warnings
+            st.rerun()
 
 elif section=='岗位池':
     st.title('岗位池')

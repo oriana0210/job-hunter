@@ -37,7 +37,7 @@ def main():
     profile = get_profile()
     target_city = profile.get('target_city') or 'Tokyo'
     comps = [dict(r) for r in rows(
-        "SELECT * FROM companies WHERE source_type IN ('Greenhouse','Lever','Ashby') AND board_token<>'' ORDER BY name")]
+        "SELECT * FROM companies WHERE source_type IN ('Greenhouse','Lever','Ashby','RemoteOK','Arbeitnow','Jobicy','Remotive') AND board_token<>'' ORDER BY name")]
     state = get_fetch_state()
     print(f'{len(comps)} fetchable companies; target city filter: {target_city}')
 
@@ -56,7 +56,7 @@ def main():
                     continue
                 execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text)
                            VALUES(?,?,?,?,?,?,?,?,?)''',
-                        (co['id'], co['name'], x['title'], x.get('city', ''), x.get('url', ''),
+                        (co['id'], x.get('company') or co['name'], x['title'], x.get('city', ''), x.get('url', ''),
                          x.get('jd', ''), x.get('source', ''), str(datetime.date.today()),
                          x.get('salary_text', '')))
                 c_kept += 1

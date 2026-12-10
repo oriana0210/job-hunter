@@ -58,10 +58,101 @@ def fetch_ashby(token):
     return out
 
 
+_REGION_KEEP=('japan','apac','asia','worldwide','anywhere','global')
+_REGION_BLOCK=('us only','usa only','u.s. only','united states only','europe only','uk only',
+               'americas only','latin america','north america','canada only','emea only',
+               'south america','africa only')
+_REGION_BLOCK_EXACT={'usa','us','united states','europe','uk','united kingdom','canada',
+                     'germany','france','spain','netherlands','poland','portugal','ireland',
+                     'australia','philippines','india','brazil','mexico','argentina',
+                     'colombia','estonia','romania','ukraine','south africa','nigeria','kenya'}
+
+
+def _region_blocked(loc):
+    """True when a posting's location field explicitly restricts hiring to
+    regions that exclude a Japan resident (e.g. 'US Only', 'Latin America',
+    a single non-Japan country). Empty / Remote / Worldwide / APAC pass;
+    the JD-level screening and the user's own check remain the backstop."""
+    l=(loc or '').strip().lower()
+    if not l: return False
+    if any(k in l for k in _REGION_KEEP): return False
+    if any(k in l for k in _REGION_BLOCK): return True
+    return l in _REGION_BLOCK_EXACT
+
+
+def fetch_remoteok(token=None):
+    r=_get('https://remoteok.com/api')
+    out=[]
+    for j in r.json():
+        if not isinstance(j,dict) or not j.get('position'): continue  # first entry is a legal notice
+        if _region_blocked(j.get('location')): continue
+        lo,hi=j.get('salary_min') or 0,j.get('salary_max') or 0
+        out.append({'company':j.get('company',''),'title':j.get('position',''),
+                    'city':j.get('location','') or 'Remote','url':j.get('url',''),
+                    'jd':clean_html(j.get('description',''))+' '+' '.join(j.get('tags') or []),
+                    'source':'RemoteOK',
+                    'salary_text':f'${lo:,}-${hi:,}' if lo and hi else ''})
+    return out
+
+
+def fetch_arbeitnow(token=None, pages=3):
+    out=[]; url='https://www.arbeitnow.com/api/job-board-api'
+    for _ in range(pages):
+        if not url: break
+        r=_get(url); d=r.json()
+        for j in d.get('data',[]):
+            if not j.get('remote'): continue
+            if _region_blocked(j.get('location')): continue
+            out.append({'company':j.get('company_name',''),'title':j.get('title',''),
+                        'city':j.get('location','') or 'Remote','url':j.get('url',''),
+                        'jd':clean_html(j.get('description',''))+' '+' '.join(j.get('tags') or []),
+                        'source':'Arbeitnow','salary_text':''})
+        url=(d.get('links') or {}).get('next')
+    return out
+
+
+def fetch_jobicy(token=None):
+    r=_get('https://jobicy.com/api/v2/remote-jobs',params={'count':'50','geo':'apac'})
+    out=[]
+    for j in r.json().get('jobs',[]):
+        geo=(j.get('jobGeo') or '').strip()
+        # Jobicy geo is a hiring-eligibility list; keep only lists that
+        # actually include Japan/APAC/Asia or are worldwide.
+        if geo and not any(k in geo.lower() for k in _REGION_KEEP): continue
+        lo,hi=j.get('salaryMin') or 0,j.get('salaryMax') or 0
+        cur=j.get('salaryCurrency') or 'USD'
+        out.append({'company':j.get('companyName',''),'title':j.get('jobTitle',''),
+                    'city':geo or 'Remote','url':j.get('url',''),
+                    'jd':clean_html(j.get('jobDescription') or j.get('jobExcerpt') or ''),
+                    'source':'Jobicy',
+                    'salary_text':f'{cur} {lo:,}-{hi:,}' if lo and hi else ''})
+    return out
+
+
+def fetch_remotive(token=None):
+    r=_get('https://remotive.com/api/remote-jobs',params={'limit':'100'})
+    out=[]
+    for j in r.json().get('jobs',[]):
+        if _region_blocked(j.get('candidate_required_location')): continue
+        out.append({'company':j.get('company_name',''),'title':j.get('title',''),
+                    'city':j.get('candidate_required_location','') or 'Remote','url':j.get('url',''),
+                    'jd':clean_html(j.get('description',''))+' '+' '.join(j.get('tags') or []),
+                    'source':'Remotive','salary_text':j.get('salary','') or ''})
+    return out
+
+
+AGGREGATOR_SOURCES=('RemoteOK','Arbeitnow','Jobicy','Remotive')
+FETCHABLE_SOURCES=('Greenhouse','Lever','Ashby')+AGGREGATOR_SOURCES
+
+
 def fetch_jobs(source, token):
     if source=='Greenhouse': return fetch_greenhouse(token)
     if source=='Lever': return fetch_lever(token)
     if source=='Ashby': return fetch_ashby(token)
+    if source=='RemoteOK': return fetch_remoteok(token)
+    if source=='Arbeitnow': return fetch_arbeitnow(token)
+    if source=='Jobicy': return fetch_jobicy(token)
+    if source=='Remotive': return fetch_remotive(token)
     return []
 
 

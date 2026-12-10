@@ -249,17 +249,17 @@ def seed_preset_companies():
 
     The product's main flow is: the user enters a profile and constraints,
     and the system fetches postings from public sources on its own. That only
-    works if the company library is not empty out of the box, so when the
-    companies table is empty we insert preset_companies.json (every token
-    verified live against the ATS public API). Existing user data is never
-    touched: seeding runs only on an empty table.
+    works if the company library is not empty out of the box, so we insert
+    preset_companies.json (every ATS token verified live; aggregator feeds
+    verified live too) with INSERT OR IGNORE. Existing rows — including the
+    user's own scores — are never modified, and newly added presets reach
+    existing databases on the next start. Trade-off: a preset company the
+    user deleted will come back; acceptable for a built-in library.
     """
     c = connect()
     try:
-        n = c.execute('SELECT COUNT(*) FROM companies').fetchone()[0]
+        c.execute('SELECT COUNT(*) FROM companies').fetchone()
     except sqlite3.OperationalError:
-        return 0
-    if n:
         return 0
     path = Path(__file__).with_name('preset_companies.json')
     try:
@@ -271,7 +271,8 @@ def seed_preset_companies():
         name = (co.get('name') or '').strip()
         token = (co.get('board_token') or '').strip()
         src = (co.get('source_type') or '').strip()
-        if not name or not token or src not in ('Greenhouse', 'Lever', 'Ashby'):
+        if not name or not token or src not in ('Greenhouse', 'Lever', 'Ashby',
+                                                'RemoteOK', 'Arbeitnow', 'Jobicy', 'Remotive'):
             continue
         c.execute('''INSERT OR IGNORE INTO companies(name,source_type,board_token,city,career_url,ranking_source,quality_score,growth_score,salary_score,location_score,ai_score)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?)''',

@@ -255,7 +255,7 @@ elif section=='公司发现':
         st.dataframe(pd.DataFrame(sources)[['name','category','query']] if sources else pd.DataFrame(),hide_index=True,use_container_width=True)
         chosen_names=st.multiselect('本次扫描榜单主题',[x['name'] for x in sources],default=[x['name'] for x in sources[:4]])
         if st.button('搜索榜单并发现东京 / 日本机会',type='primary'):
-            if not api_key: st.info('这是可选的 AI 增强功能：填了自己的 OpenAI 密钥后，可以让 AI 联网帮你找新公司。不用也没关系 — 主流程不受影响：到「公司库 / ATS」页签用预置公司库（已内置 18 家），或在「抓取岗位」页签一键抓取，岗位就会进池并自动筛选。')
+            if not api_key: st.info('这是可选的 AI 增强功能：填了自己的 OpenAI 密钥后，可以让 AI 联网帮你找新公司。不用也没关系 — 主流程不受影响：到「公司库 / ATS」页签用预置公司库（已内置 18 家公司 + 4 个远程聚合源），或在「抓取岗位」页签一键抓取，岗位就会进池并自动筛选。')
             else:
                 q=[x['query'] for x in sources if x['name'] in chosen_names]
                 try:
@@ -288,7 +288,7 @@ elif section=='公司发现':
         comps=dict_rows('SELECT * FROM companies ORDER BY quality_score DESC,growth_score DESC')
         if comps: st.dataframe(pd.DataFrame(comps)[['id','name','source_type','board_token','ranking_source','quality_score','growth_score','salary_score','location_score','ai_score']],hide_index=True,use_container_width=True)
     with tab3:
-        comps=dict_rows("SELECT * FROM companies WHERE source_type IN ('Greenhouse','Lever','Ashby') AND board_token<>'' ORDER BY name")
+        comps=dict_rows("SELECT * FROM companies WHERE source_type IN ('Greenhouse','Lever','Ashby','RemoteOK','Arbeitnow','Jobicy','Remotive') AND board_token<>'' ORDER BY name")
         st.write(f'当前可自动抓取公司：**{len(comps)}**')
         # Receipt is kept in session_state: st.rerun() discards everything
         # rendered in the same run, so a bare st.success(...) before rerun
@@ -319,7 +319,7 @@ elif section=='公司发现':
                         c_total=len(items); c_kept=0
                         for x in items:
                             if not location_relevant((x.get('city','')+' '+x.get('jd','')),profile.get('target_city') or 'Tokyo'): continue
-                            execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text) VALUES(?,?,?,?,?,?,?,?,?)''',(co['id'],co['name'],x['title'],x.get('city',''),x.get('url',''),x.get('jd',''),x.get('source',''),str(datetime.date.today()),x.get('salary_text',''))); c_kept+=1
+                            execute('''INSERT OR IGNORE INTO jobs(company_id,company,title,city,url,jd,source,created,salary_text) VALUES(?,?,?,?,?,?,?,?,?)''',(co['id'],x.get('company') or co['name'],x['title'],x.get('city',''),x.get('url',''),x.get('jd',''),x.get('source',''),str(datetime.date.today()),x.get('salary_text',''))); c_kept+=1
                         mark_fetch(co['id'],'done',c_total,c_kept)
                         total+=c_total; kept+=c_kept; fetched_co+=1
                     except Exception as e:
